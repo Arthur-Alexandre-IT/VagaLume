@@ -1,0 +1,23 @@
+services:
+  backend:
+    build: ./backend
+    env_file: .env
+    ports:
+      - "8000:8000"   # opcional: acesso direto à API/Swagger em http://localhost:8000/docs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:80"     # interface em http://localhost:5173
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+# O banco é o Supabase (Postgres gerenciado na nuvem) — não há container de banco.
+# Configure DATABASE_URL no arquivo .env com a URI do Session Pooler.

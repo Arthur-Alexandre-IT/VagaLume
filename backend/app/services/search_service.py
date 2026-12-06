@@ -1,0 +1,196 @@
+"""Fluxo único de execução de busca: buscar → filtrar → deduplicar → salvar → notificar.
+
+Este é o ÚNICO caminho de execução — a API ("rodar agora") e o agendador
+chamam exatamente a mesma função, garantindo comportamento idêntico nos dois
+modos.
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.db import repositories
+from app.db.models import Job, SavedSearch, utcnow
+from app.services import geo, notification_service, profile, relevance
+from app.services.dedup import job_hash, secondary_key
+from app.services.filters import apply_filters
+from app.services.summarizer import summarize
+from app.core.config import get_settings
+from app.sources.base import JobSource, RawJob, SearchParams
+from app.sources.query import expand_queries
+from app.sources.registry import get_sources
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RunResult:
+    run_id: int
+    status: str  # success | partial | error
+    total_found: int
+    new_jobs: int
+    errors: list[str]
+
+
+def _params_from_search(search: SavedSearch) -> SearchParams:
+    filters = search.filters or {}
+    params = SearchParams(
+        query=search.query,
+        keywords=list(search.keywords or []),
+        exclude_keywords=list(search.exclude_keywords or []),
+        work_models=list(filters.get("work_models") or []),
+        location=filters.get("location") or "both",
+        seniorities=list(filters.get("seniorities") or []),
+        city=(filters.get("city") or "").strip() or None,
+        radius_km=filters.get("radius_km") or None,
+    )
+    params.expanded_queries = expand_queries(
+        search.query, limit=get_settings().query_expansion_limit
+    )[1:]
+    if params.expanded_queries:
+        logger.info("Query expandida: %s + %s", search.query, params.expanded_queries)
+    if params.city_filter_active:
+        params.allowed_cities = _resolve_allowed_cities(params.city, params.radius_km)
+    return params
+
+
+def _resolve_allowed_cities(city: str, radius_km: int | None) -> list[str]:
+    """Cidade central + vizinhas dentro do raio. Se a cidade não está na base
+    (ex.: cidade fora do Brasil ou erro de digitação), o filtro degrada para a
+    própria cidade digitada — melhor restringir ao que se sabe do que ignorar."""
+    if not radius_km:
+        return [city.split(",")[0].strip()]
+    allowed = geo.cities_within_radius(city, radius_km)
+    if allowed is None:
+        logger.warning("Cidade %r não encontrada na base geográfica; filtrando só por ela", city)
+        return [city.split(",")[0].strip()]
+    logger.info("Raio de %dkm ao redor de %s cobre %d municípios", radius_km, city, len(allowed))
+    return allowed
+
+
+async def _collect_from_sources(
+    sources: list[JobSource], params: SearchParams
+) -> tuple[list[RawJob], list[str]]:
+    """Consulta todas as fontes em paralelo; erro em uma fonte não derruba as demais."""
+    results = await asyncio.gather(*(source.search(params) for source in sources), return_exceptions=True)
+    jobs: list[RawJob] = []
+    errors: list[str] = []
+    for source, result in zip(sources, results):
+        if isinstance(result, BaseException):
+            logger.error("Fonte %s falhou: %s", source.name, result)
+            errors.append(f"{source.name}: {result}")
+        else:
+            logger.info("Fonte %s retornou %d vagas", source.name, len(result))
+            jobs.extend(result)
+    return jobs, errors
+
+
+async def run_search(
+    search_id: int,
+    trigger: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    sources: list[JobSource] | None = None,
+) -> RunResult:
+    """Executa uma busca salva. `trigger` é "manual" ou "scheduled"."""
+    if sources is None:
+        sources = get_sources()
+
+    async with session_factory() as session:
+        search = await repositories.get_search(session, search_id)
+        if search is None:
+            raise ValueError(f"Busca {search_id} não existe")
+
+        run = await repositories.create_run(session, search_id, trigger)
+        params = _params_from_search(search)
+        logger.info("Executando busca '%s' (#%d, %s)", search.name, search_id, trigger)
+
+        raw_jobs, errors = await _collect_from_sources(sources, params)
+        total_found = len(raw_jobs)
+
+        # Pós-filtro de relevância: barra vagas fora do domínio pedido
+        # (ex.: "Engenheiro Civil" numa busca de Engenharia de Dados)
+        relevant = relevance.filter_relevant(raw_jobs, search.query)
+
+        filtered = apply_filters(
+            relevant,
+            exclude_keywords=params.exclude_keywords,
+            work_models=params.work_models,
+            location=params.location,
+            seniorities=params.seniorities,
+            allowed_cities=params.allowed_cities if params.city_filter_active else [],
+        )
+
+        # Dedup intra-execução, em duas camadas:
+        # 1) hash primário (empresa+título+URL normalizada)
+        # 2) chave secundária (empresa+título) — captura a MESMA vaga vinda de
+        #    fontes diferentes com URLs diferentes (LinkedIn vs site da empresa)
+        by_hash: dict[str, RawJob] = {}
+        secondary_seen: set[str] = set()
+        for raw in filtered:
+            dedup_hash = job_hash(raw.company, raw.title, raw.url)
+            skey = secondary_key(raw.company, raw.title)
+            if dedup_hash in by_hash or (skey is not None and skey in secondary_seen):
+                continue
+            by_hash[dedup_hash] = raw
+            if skey is not None:
+                secondary_seen.add(skey)
+
+        # Dedup contra o histórico: nunca salvar/notificar o que já foi visto
+        seen = await repositories.existing_hashes(session, list(by_hash), search.user_id)
+        seen_secondary = await repositories.existing_secondary_keys(
+            session, list(secondary_seen), search.user_id
+        )
+        # Hard skills do perfil, para marcar vagas que combinam com o usuário
+        settings_row = await repositories.get_settings_row(session, search.user_id)
+        user_skills = [s for s in (settings_row.hard_skills or []) if str(s).strip()]
+
+        new_jobs: list[Job] = []
+        for dedup_hash, raw in by_hash.items():
+            skey = secondary_key(raw.company, raw.title)
+            if dedup_hash in seen or (skey is not None and skey in seen_secondary):
+                continue
+            skills_found, is_match = profile.evaluate(raw.title, raw.description, user_skills)
+            job = Job(
+                user_id=search.user_id,
+                search_id=search.id,
+                dedup_hash=dedup_hash,
+                company_title_key=skey,
+                title=raw.title[:300],
+                company=raw.company[:200],
+                url=raw.url,
+                description_summary=summarize(raw.description),
+                source=raw.source,
+                location=(raw.location or None),
+                profile_match=is_match,
+                matched_skills=skills_found,
+            )
+            saved = await repositories.save_job_if_new(session, job)
+            if saved is not None:
+                new_jobs.append(saved)
+
+        notify_errors = await notification_service.notify_new_jobs(
+            session,
+            search.user_id,
+            search.name,
+            new_jobs,
+            trigger=trigger,
+            notify_when_empty=search.notify_when_empty,
+        )
+        errors.extend(notify_errors)
+
+        if errors and not raw_jobs and not new_jobs:
+            status = "error"
+        elif errors:
+            status = "partial"
+        else:
+            status = "success"
+
+        search.last_run_at = utcnow()
+        await repositories.finish_run(session, run, status, total_found, len(new_jobs), errors)
+        logger.info(
+            "Busca '%s' finalizada: %d encontradas, %d novas, status=%s",
+            search.name, total_found, len(new_jobs), status,
+        )
+        return RunResult(run.id, status, total_found, len(new_jobs), errors)
