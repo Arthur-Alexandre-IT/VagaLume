@@ -39,7 +39,8 @@ class SerpApiGoogleJobsSource(JobSource):
         requests_params: list[tuple[dict, int]] = []
         for index, q in enumerate(params.all_queries):
             query = build_text_query(params, query=q)
-            pages = self.max_pages if index == 0 else 1
+            main_pages = max(1, params.serpapi_max_pages or self.max_pages)
+            pages = main_pages if index == 0 else 1
             if params.location in ("brazil", "both"):
                 # Com filtro de cidade ativo, ancora a busca na cidade — o
                 # Google Jobs já considera a vizinhança; o raio exato é
@@ -61,10 +62,12 @@ class SerpApiGoogleJobsSource(JobSource):
         jobs: list[RawJob] = []
         async with httpx.AsyncClient(timeout=30) as client:
             for extra, pages in requests_params:
-                jobs.extend(await self._fetch_pages(client, extra, pages))
+                jobs.extend(await self._fetch_pages(client, extra, pages, params))
         return jobs
 
-    async def _fetch_pages(self, client: httpx.AsyncClient, extra: dict, max_pages: int) -> list[RawJob]:
+    async def _fetch_pages(
+        self, client: httpx.AsyncClient, extra: dict, max_pages: int, params: SearchParams
+    ) -> list[RawJob]:
         """Busca até `max_pages` páginas (~10 vagas cada). A paginação do
         engine google_jobs é por `next_page_token` (o parâmetro `start` foi
         descontinuado pelo Google). Falha em página seguinte não descarta as
@@ -75,6 +78,9 @@ class SerpApiGoogleJobsSource(JobSource):
             request_params = {"engine": "google_jobs", "api_key": self.api_key, **extra}
             if token:
                 request_params["next_page_token"] = token
+            if not params.take_serpapi_credit():
+                logger.warning("google_jobs: orçamento mensal da SerpAPI atingido; parando requisições")
+                break
             try:
                 await self.rate_limiter.acquire()
                 response = await client.get(SERPAPI_URL, params=request_params)
@@ -148,6 +154,9 @@ class SerpApiLinkedInSource(JobSource):
         elif params.location == "brazil":
             query += " Brasil"
 
+        if not params.take_serpapi_credit():
+            logger.warning("linkedin: orçamento mensal da SerpAPI atingido; pulando busca")
+            return []
         await self.rate_limiter.acquire()
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.get(

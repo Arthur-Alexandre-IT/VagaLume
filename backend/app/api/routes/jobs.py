@@ -11,6 +11,11 @@ from app.db.session import get_db
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
+# Rotas PÚBLICAS (sem token): o link da notificação é aberto direto no
+# celular/navegador, sem header de autenticação. Só registra o clique e
+# redireciona — não expõe dados além da URL da própria vaga.
+public_router = APIRouter(prefix="/jobs", tags=["jobs"])
+
 
 @router.get("", response_model=JobsPage)
 async def list_jobs(
@@ -41,7 +46,7 @@ async def mark_clicked(job_id: int, session: AsyncSession = Depends(get_db)):
     return job
 
 
-@router.get("/{job_id}/go")
+@public_router.get("/{job_id}/go")
 async def click_and_redirect(job_id: int, session: AsyncSession = Depends(get_db)):
     """Link usado nas NOTIFICAÇÕES: registra o clique e redireciona para a
     vaga real. Assim, abrir a vaga pelo Telegram/Discord também conta."""

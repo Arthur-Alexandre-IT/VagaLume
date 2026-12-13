@@ -5,7 +5,7 @@ Summary: Vagalume — buscador de vagas de tecnologia com agendamento e notifica
 Requires-Python: >=3.12
 Requires-Dist: fastapi>=0.115
 Requires-Dist: uvicorn[standard]>=0.30
-Requires-Dist: sqlalchemy>=2.0
+Requires-Dist: sqlalchemy[asyncio]>=2.0
 Requires-Dist: psycopg[binary]>=3.2
 Requires-Dist: alembic>=1.13
 Requires-Dist: pydantic>=2.7

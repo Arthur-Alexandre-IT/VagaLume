@@ -74,14 +74,41 @@ export interface JobsPage {
   total: number
 }
 
+/** Como a API devolve as configurações: segredos vêm MASCARADOS (••••últimos4). */
 export interface Settings {
+  telegram_bot_token: string | null
+  telegram_bot_token_set: boolean
+  telegram_chat_id: string | null
+  telegram_enabled: boolean
+  discord_webhook_url: string | null
+  discord_webhook_url_set: boolean
+  discord_enabled: boolean
+  /** Hard skills do perfil (ex.: python, javascript, bigquery) */
+  hard_skills: string[]
+}
+
+/** Escrita: nos segredos, null = manter o valor salvo; "" = remover. */
+export interface SettingsPayload {
   telegram_bot_token: string | null
   telegram_chat_id: string | null
   telegram_enabled: boolean
   discord_webhook_url: string | null
   discord_enabled: boolean
-  /** Hard skills do perfil (ex.: python, javascript, bigquery) */
   hard_skills: string[]
+}
+
+export interface SerpApiUsage {
+  month_start: string
+  credits_used: number
+  /** 0 = sem limite */
+  monthly_budget: number
+  scheduled_max_pages: number
+  manual_max_pages: number
+}
+
+export interface Health {
+  status: string
+  auth_required: boolean
 }
 
 export interface TestNotificationResult {

@@ -8,6 +8,7 @@ modos.
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -34,7 +35,26 @@ class RunResult:
     errors: list[str]
 
 
-def _params_from_search(search: SavedSearch) -> SearchParams:
+# Vagas cujo envio falhou são reenviadas nas execuções seguintes, desde que
+# não sejam mais antigas que isto (vaga velha deixa de ser notícia)
+PENDING_NOTIFICATION_MAX_AGE = timedelta(days=3)
+
+
+def month_start(now: datetime | None = None) -> datetime:
+    now = now or datetime.now(timezone.utc)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _serpapi_budget_remaining(session: AsyncSession, user_id: int) -> int | None:
+    """Créditos da SerpAPI ainda disponíveis no mês (None = sem orçamento)."""
+    budget = get_settings().serpapi_monthly_budget
+    if budget <= 0:
+        return None
+    used = await repositories.serpapi_credits_since(session, month_start(), user_id)
+    return max(budget - used, 0)
+
+
+def _params_from_search(search: SavedSearch, trigger: str = "manual") -> SearchParams:
     filters = search.filters or {}
     params = SearchParams(
         query=search.query,
@@ -46,6 +66,8 @@ def _params_from_search(search: SavedSearch) -> SearchParams:
         city=(filters.get("city") or "").strip() or None,
         radius_km=filters.get("radius_km") or None,
     )
+    if trigger == "scheduled":
+        params.serpapi_max_pages = get_settings().serpapi_scheduled_max_pages
     params.expanded_queries = expand_queries(
         search.query, limit=get_settings().query_expansion_limit
     )[1:]
@@ -103,11 +125,17 @@ async def run_search(
             raise ValueError(f"Busca {search_id} não existe")
 
         run = await repositories.create_run(session, search_id, trigger)
-        params = _params_from_search(search)
+        params = _params_from_search(search, trigger)
+        params.serpapi_budget = await _serpapi_budget_remaining(session, search.user_id)
         logger.info("Executando busca '%s' (#%d, %s)", search.name, search_id, trigger)
 
         raw_jobs, errors = await _collect_from_sources(sources, params)
         total_found = len(raw_jobs)
+        if params.serpapi_budget_hit:
+            errors.append(
+                f"SerpAPI: orçamento mensal de {get_settings().serpapi_monthly_budget} créditos atingido "
+                "(SERPAPI_MONTHLY_BUDGET); Google Jobs/LinkedIn pausados até o próximo mês"
+            )
 
         # Pós-filtro de relevância: barra vagas fora do domínio pedido
         # (ex.: "Engenheiro Civil" numa busca de Engenharia de Dados)
@@ -170,6 +198,10 @@ async def run_search(
             if saved is not None:
                 new_jobs.append(saved)
 
+        # Vagas de execuções anteriores cujo envio falhou em todos os canais
+        pending = await repositories.list_pending_notification_jobs(
+            session, search.user_id, search.id, since=utcnow() - PENDING_NOTIFICATION_MAX_AGE
+        )
         notify_errors = await notification_service.notify_new_jobs(
             session,
             search.user_id,
@@ -177,6 +209,7 @@ async def run_search(
             new_jobs,
             trigger=trigger,
             notify_when_empty=search.notify_when_empty,
+            pending_jobs=pending,
         )
         errors.extend(notify_errors)
 
@@ -188,7 +221,9 @@ async def run_search(
             status = "success"
 
         search.last_run_at = utcnow()
-        await repositories.finish_run(session, run, status, total_found, len(new_jobs), errors)
+        await repositories.finish_run(
+            session, run, status, total_found, len(new_jobs), errors, serpapi_credits=params.serpapi_used
+        )
         logger.info(
             "Busca '%s' finalizada: %d encontradas, %d novas, status=%s",
             search.name, total_found, len(new_jobs), status,

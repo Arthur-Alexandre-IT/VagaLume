@@ -65,7 +65,16 @@ Fontes disponíveis:
 | Jooble | `JOOBLE_KEY` | https://jooble.org/api/about |
 | Feeds RSS | `RSS_FEEDS` (URLs separadas por vírgula) | ex.: https://weworkremotely.com |
 
-### 3. Subir
+### 3. Proteger a API (recomendado)
+
+Defina `API_TOKEN` no `.env` com um valor aleatório
+(`python -c "import secrets; print(secrets.token_urlsafe(32))"`). A interface pede esse
+token no primeiro acesso e guarda no navegador. Sem `API_TOKEN` a API fica aberta, o que
+só é aceitável rodando em localhost. **Se você expõe o backend por túnel/domínio (para o
+`PUBLIC_BASE_URL`), defina o token.** Ficam públicos apenas `/api/health` e o
+redirecionador `/api/jobs/{id}/go` dos links das notificações.
+
+### 4. Subir
 
 ```bash
 docker compose up --build -d
@@ -121,7 +130,17 @@ As migrations rodam automaticamente no startup do backend.
    abriu do que ainda não. Os links das notificações passam por `PUBLIC_BASE_URL/api/jobs/{id}/go`,
    que registra o clique e redireciona para a vaga; se você abre notificações no celular,
    configure `PUBLIC_BASE_URL` com um endereço acessível de fora (túnel/domínio), senão o
-   clique não chega ao servidor.
+   clique não chega ao servidor. Nesse caso, defina também `API_TOKEN`.
+9. **Notificações que falharam são reenviadas**: se nenhum canal conseguiu entregar (Telegram
+   e Discord fora do ar, token errado…), as vagas ficam pendentes e vão junto na próxima
+   execução da mesma busca (até 3 dias depois de encontradas).
+10. **Créditos da SerpAPI**: cada página do Google Jobs e cada busca do LinkedIn gastam
+    1 crédito. Execuções agendadas buscam `SERPAPI_SCHEDULED_MAX_PAGES` página(s) (padrão 1)
+    e as manuais `SERPAPI_MAX_PAGES` (padrão 3). Com `SERPAPI_MONTHLY_BUDGET` (padrão 100),
+    as fontes SerpAPI pausam ao atingir o teto do mês e a execução registra o aviso. O
+    consumo do mês aparece em **Configurações**. Uma execução manual com localização
+    "ambos" e expansão de cargo pode gastar até ~13 créditos; prefira intervalos longos
+    (ex.: a cada 6 h) nas buscas agendadas.
 
 ## Desenvolvimento (sem Docker)
 
@@ -187,7 +206,12 @@ frontend/
 | `SOURCE_RATE_LIMIT_PER_MINUTE` | — | Padrão `20` requisições/min por fonte |
 | `SERPAPI_MAX_PAGES` | — | Padrão `3` páginas por consulta no Google Jobs (1 crédito SerpAPI cada) |
 | `QUERY_EXPANSION_LIMIT` | — | Padrão `3` buscas extras por expansão de cargo (`0` desliga) |
+| `API_TOKEN` | recomendada | Token de acesso à API/interface; vazio = API aberta (só para localhost) |
+| `SERPAPI_SCHEDULED_MAX_PAGES` | — | Padrão `1` página por consulta nas execuções agendadas |
+| `SERPAPI_MONTHLY_BUDGET` | — | Padrão `100` créditos SerpAPI por mês (UTC); `0` = sem limite |
 | `PUBLIC_BASE_URL` | — | Padrão `http://localhost:8000`; base dos links de notificação que marcam a vaga como vista (vazio = links diretos, sem rastreio) |
 
 Tokens do Telegram/Discord **não** vão no `.env` — são configurados pela interface
-(ficam no banco, na tabela `user_settings`).
+(ficam no banco, na tabela `user_settings`). A API nunca devolve esses valores em texto
+puro: a tela mostra só os 4 últimos caracteres; deixar o campo vazio ao salvar mantém o
+valor guardado.

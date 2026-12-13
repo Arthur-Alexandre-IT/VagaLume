@@ -1,10 +1,11 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import jobs, searches, settings as settings_routes
+from app.core.auth import auth_enabled, require_token
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.db import repositories
@@ -26,6 +27,11 @@ async def _scheduled_run(search_id: int) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    if not auth_enabled():
+        logger.warning(
+            "API_TOKEN não definido: a API está ABERTA. Defina API_TOKEN no .env "
+            "antes de expor o backend fora de localhost (túnel/domínio)."
+        )
     factory = get_session_factory()
     async with factory() as session:
         await repositories.ensure_default_user(session)
@@ -53,11 +59,20 @@ app.add_middleware(
 )
 
 prefix = get_settings().api_prefix
-app.include_router(searches.router, prefix=prefix)
-app.include_router(jobs.router, prefix=prefix)
-app.include_router(settings_routes.router, prefix=prefix)
+protected = [Depends(require_token)]
+app.include_router(searches.router, prefix=prefix, dependencies=protected)
+app.include_router(jobs.router, prefix=prefix, dependencies=protected)
+app.include_router(settings_routes.router, prefix=prefix, dependencies=protected)
+app.include_router(jobs.public_router, prefix=prefix)  # /jobs/{id}/go (links das notificações)
 
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok"}
+    """Público. `auth_required` diz à interface se ela deve pedir o token."""
+    return {"status": "ok", "auth_required": auth_enabled()}
+
+
+@app.get("/api/auth/check", dependencies=protected)
+async def auth_check():
+    """A interface chama para validar o token digitado."""
+    return {"ok": True}

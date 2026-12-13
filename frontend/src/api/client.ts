@@ -1,16 +1,46 @@
 import axios from 'axios'
 import type {
+  Health,
   Job,
   JobsPage,
   Run,
   RunResult,
   Search,
   SearchPayload,
+  SerpApiUsage,
   Settings,
+  SettingsPayload,
   TestNotificationResult,
 } from './types'
 
 const http = axios.create({ baseURL: '/api' })
+
+// ---------- Token de acesso (API_TOKEN do backend) ----------
+// Guardado no navegador; enviado como "Authorization: Bearer" em toda chamada.
+const TOKEN_KEY = 'vagalume_token'
+export const UNAUTHORIZED_EVENT = 'vagalume:unauthorized'
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY)
+export const setToken = (token: string) => localStorage.setItem(TOKEN_KEY, token)
+export const clearToken = () => localStorage.removeItem(TOKEN_KEY)
+
+http.interceptors.request.use((config) => {
+  const token = getToken()
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  return config
+})
+
+http.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    // Token ausente/inválido/trocado no servidor: volta para a tela de acesso
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      clearToken()
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    }
+    return Promise.reject(error)
+  },
+)
 
 export interface JobsQuery {
   search_id?: number
@@ -24,6 +54,11 @@ export interface JobsQuery {
 }
 
 export const api = {
+  health: () => http.get<Health>('/health').then((r) => r.data),
+  /** Valida um token antes de salvá-lo (não usa o token guardado). */
+  checkToken: (token: string) =>
+    axios.get('/api/auth/check', { headers: { Authorization: `Bearer ${token}` } }).then(() => true),
+
   listSearches: () => http.get<Search[]>('/searches').then((r) => r.data),
   getSearch: (id: number) => http.get<Search>(`/searches/${id}`).then((r) => r.data),
   createSearch: (payload: SearchPayload) => http.post<Search>('/searches', payload).then((r) => r.data),
@@ -39,11 +74,12 @@ export const api = {
   clickJob: (id: number) => http.post<Job>(`/jobs/${id}/click`).then((r) => r.data),
 
   getSettings: () => http.get<Settings>('/settings').then((r) => r.data),
-  updateSettings: (payload: Settings) => http.put<Settings>('/settings', payload).then((r) => r.data),
+  updateSettings: (payload: SettingsPayload) => http.put<Settings>('/settings', payload).then((r) => r.data),
+  getUsage: () => http.get<SerpApiUsage>('/settings/usage').then((r) => r.data),
   testNotifications: () => http.post<TestNotificationResult>('/settings/test').then((r) => r.data),
 }
 
-export type { Job, JobsPage, Run, RunResult, Search, SearchPayload, Settings }
+export type { Job, JobsPage, Run, RunResult, Search, SearchPayload, SerpApiUsage, Settings, SettingsPayload }
 
 export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {

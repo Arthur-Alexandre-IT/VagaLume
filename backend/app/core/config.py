@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     # execução esgotam rápido com agendamentos frequentes.
     serpapi_max_pages: int = 3
 
+    # Páginas da query principal nas execuções AGENDADAS. Uma busca recorrente
+    # só precisa das vagas mais recentes (a 1ª página já vem ordenada por
+    # relevância/recência); manual continua usando SERPAPI_MAX_PAGES.
+    serpapi_scheduled_max_pages: int = 1
+
+    # Orçamento mensal de créditos da SerpAPI (mês do calendário, UTC). Ao
+    # atingir, as fontes SerpAPI param de requisitar até o mês seguinte e a
+    # execução registra o aviso. 0 = sem limite. O plano grátis dá ~100/mês.
+    serpapi_monthly_budget: int = 100
+
     # Quantas buscas EXTRAS a expansão de cargo gera além da original
     # (ex.: "Desenvolvedor Python" → +"Engenheiro de Software Python"...).
     # 0 desliga a expansão.
@@ -38,6 +48,13 @@ class Settings(BaseSettings):
     # (ex.: http://localhost:8000, ou seu domínio/túnel se acessar do celular).
     # Vazio = links diretos nas notificações, sem rastreamento de clique.
     public_base_url: str = "http://localhost:8000"
+
+    # Token de acesso à API. Com ele definido, toda rota /api exige
+    # "Authorization: Bearer <token>" (a interface pede o token uma vez e
+    # guarda no navegador). Exceções públicas: /api/health e o redirecionador
+    # /api/jobs/{id}/go dos links das notificações. Vazio = API aberta
+    # (só aceitável rodando em localhost, sem túnel/domínio público).
+    api_token: str = ""
 
     @property
     def async_database_url(self) -> str:

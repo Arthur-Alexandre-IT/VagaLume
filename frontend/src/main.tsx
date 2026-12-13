@@ -10,6 +10,7 @@ import '@mantine/core/styles.css'
 import '@mantine/notifications/styles.css'
 
 import App from './App'
+import AuthGate from './components/AuthGate'
 import { theme } from './theme'
 
 const queryClient = new QueryClient({
@@ -22,9 +23,11 @@ createRoot(document.getElementById('root')!).render(
       <MantineProvider theme={theme} defaultColorScheme="dark">
         <ModalsProvider>
           <Notifications position="top-right" />
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
+          <AuthGate>
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </AuthGate>
         </ModalsProvider>
       </MantineProvider>
     </QueryClientProvider>

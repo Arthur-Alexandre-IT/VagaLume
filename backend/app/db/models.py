@@ -106,6 +106,10 @@ class Job(Base):
     # Quando o usuário abriu a vaga (pelo histórico ou pelo link da
     # notificação); NULL = ainda não clicada
     clicked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # True quando havia canal configurado mas TODOS falharam no envio: a vaga
+    # já conta como "vista" para a dedup, então sem esta marca ela nunca mais
+    # seria notificada. As próximas execuções reenviam as pendentes.
+    notify_pending: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
 
 class SearchRun(Base):
@@ -118,6 +122,9 @@ class SearchRun(Base):
     total_found: Mapped[int] = mapped_column(Integer, default=0)
     new_jobs: Mapped[int] = mapped_column(Integer, default=0)
     errors: Mapped[list] = mapped_column(JsonType, default=list)
+    # Requisições feitas à SerpAPI nesta execução (1 requisição = 1 crédito);
+    # a soma do mês controla o orçamento SERPAPI_MONTHLY_BUDGET
+    serpapi_credits: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

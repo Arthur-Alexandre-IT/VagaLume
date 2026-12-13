@@ -116,6 +116,29 @@ async def list_jobs(
     return list(result), total
 
 
+async def list_pending_notification_jobs(
+    session: AsyncSession,
+    user_id: int,
+    search_id: int,
+    since: datetime,
+    limit: int = 50,
+) -> list[Job]:
+    """Vagas desta busca cujo envio falhou em execuções anteriores
+    (notify_pending), mais recentes primeiro, limitadas por idade e quantidade."""
+    result = await session.scalars(
+        select(Job)
+        .where(
+            Job.user_id == user_id,
+            Job.search_id == search_id,
+            Job.notify_pending.is_(True),
+            Job.found_at >= since,
+        )
+        .order_by(Job.found_at.desc())
+        .limit(limit)
+    )
+    return list(result)
+
+
 async def mark_job_clicked(session: AsyncSession, job_id: int) -> Job | None:
     """Marca a vaga como clicada (idempotente: o primeiro clique fixa a data)."""
     job = await session.get(Job, job_id)
@@ -142,15 +165,32 @@ async def create_run(session: AsyncSession, search_id: int, trigger: str) -> Sea
 
 
 async def finish_run(
-    session: AsyncSession, run: SearchRun, status: str, total_found: int, new_jobs: int, errors: list[str]
+    session: AsyncSession,
+    run: SearchRun,
+    status: str,
+    total_found: int,
+    new_jobs: int,
+    errors: list[str],
+    serpapi_credits: int = 0,
 ) -> SearchRun:
     run.status = status
+    run.serpapi_credits = serpapi_credits
     run.total_found = total_found
     run.new_jobs = new_jobs
     run.errors = errors
     run.finished_at = utcnow()
     await session.commit()
     return run
+
+
+async def serpapi_credits_since(session: AsyncSession, since: datetime, user_id: int = DEFAULT_USER_ID) -> int:
+    """Créditos da SerpAPI gastos desde `since` (soma das execuções)."""
+    total = await session.scalar(
+        select(func.coalesce(func.sum(SearchRun.serpapi_credits), 0))
+        .join(SavedSearch, SavedSearch.id == SearchRun.search_id)
+        .where(SavedSearch.user_id == user_id, SearchRun.started_at >= since)
+    )
+    return int(total or 0)
 
 
 async def list_runs(session: AsyncSession, search_id: int, limit: int = 20) -> list[SearchRun]:

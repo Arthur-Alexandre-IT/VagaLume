@@ -37,14 +37,26 @@ async def notify_new_jobs(
     *,
     trigger: str,
     notify_when_empty: bool = False,
+    pending_jobs: list[Job] | None = None,
 ) -> list[str]:
-    """Envia as vagas novas pelos canais ativos. Retorna a lista de erros
-    (vazia se tudo foi entregue). Nunca levanta exceção."""
+    """Envia as vagas novas (e as pendentes de execuções anteriores, cujo
+    envio falhou) pelos canais ativos. Retorna a lista de erros (vazia se
+    tudo foi entregue). Nunca levanta exceção.
+
+    Se havia canal configurado e TODOS falharam, as vagas ficam com
+    notify_pending=True e são reenviadas na próxima execução — sem isso a
+    vaga já contaria como "vista" pela dedup e nunca chegaria ao usuário.
+    """
     settings_row = await repositories.get_settings_row(session, user_id)
     notifiers = build_notifiers(settings_row)
     errors: list[str] = []
 
-    if not new_jobs:
+    pending_jobs = pending_jobs or []
+    to_send = [*new_jobs, *pending_jobs]
+    if pending_jobs and notifiers:
+        logger.info("Reenviando %d vaga(s) cujo envio falhou antes", len(pending_jobs))
+
+    if not to_send:
         # No modo agendado, silêncio por padrão quando não há nada novo
         if trigger == "scheduled" and notify_when_empty and notifiers:
             for notifier in notifiers:
@@ -58,15 +70,20 @@ async def notify_new_jobs(
 
     delivered_any = False
     for notifier in notifiers:
-        if await notifier.send_jobs(search_name, new_jobs):
+        if await notifier.send_jobs(search_name, to_send):
             delivered_any = True
         else:
             errors.append(f"{notifier.name}: falha no envio")
 
-    if delivered_any:
-        now = utcnow()
-        for job in new_jobs:
+    now = utcnow()
+    for job in to_send:
+        if delivered_any:
             job.notified_at = now
-        await session.commit()
+            job.notify_pending = False
+        else:
+            job.notify_pending = True
+    await session.commit()
+    if not delivered_any:
+        logger.warning("Nenhum canal entregou; %d vaga(s) ficam pendentes para reenvio", len(to_send))
 
     return errors
