@@ -11,6 +11,13 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./vagalume.db"
 
     log_level: str = "INFO"
+
+    # Fuso em que as expressões cron das buscas são interpretadas
+    timezone: str = "America/Sao_Paulo"
+
+    # Origens extras liberadas no CORS (vírgula), além de localhost:5173.
+    # Só é preciso se o frontend for servido de outro domínio.
+    cors_origins: str = ""
     api_prefix: str = "/api"
 
     # Fontes — a fonte só é ativada se a chave correspondente estiver presente
@@ -72,6 +79,12 @@ class Settings(BaseSettings):
     def sync_database_url(self) -> str:
         """URL síncrona equivalente (usada pelo Alembic). psycopg v3 atende sync e async."""
         return self.async_database_url.replace("+aiosqlite", "")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        defaults = ["http://localhost:5173", "http://127.0.0.1:5173"]
+        extra = [u.strip().rstrip("/") for u in self.cors_origins.split(",") if u.strip()]
+        return defaults + [u for u in extra if u not in defaults]
 
     @property
     def rss_feed_list(self) -> list[str]:

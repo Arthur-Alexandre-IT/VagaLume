@@ -113,8 +113,10 @@ As migrations rodam automaticamente no startup do backend.
      ou sem cidade identificável — são descartadas; vagas remotas não são afetadas. Se a busca
      é somente home office, o filtro é ignorado.
 2. Escolha o agendamento: **somente manual**, **intervalo** (ex.: a cada 60 min) ou
-   **cron** (ex.: `0 9 * * 1-5` = dias úteis às 9h UTC).
-3. **Rodar** executa na hora e mostra o resultado; o histórico fica na aba **Histórico**.
+   **cron** (ex.: `0 9 * * 1-5` = dias úteis às 9h no horário de Brasília; o fuso é a variável `TIMEZONE`).
+3. **Rodar** dispara a busca em segundo plano; a interface acompanha até terminar e mostra o
+   resultado. As vagas ficam na aba **Histórico**, e a tela de edição da busca lista as
+   últimas execuções (status, créditos da SerpAPI gastos e erros de cada fonte).
 4. Buscas agendadas notificam apenas o que for **novo** desde a última execução. Sem novidades,
    nada é enviado (a menos que você ative o "resumo silencioso" na busca).
 5. Pause/reative o agendamento de cada busca com um clique; agendamentos sobrevivem a reinícios.
@@ -155,7 +157,7 @@ alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-Frontend (requer Node 20+):
+Frontend (requer Node 22+):
 
 ```bash
 cd frontend
@@ -166,12 +168,26 @@ npm run dev    # http://localhost:5173, com proxy /api → localhost:8000
 ### Testes
 
 ```bash
-cd backend && .venv/bin/pytest
+cd backend && .venv/bin/pytest      # backend
+cd frontend && npm test             # frontend (Vitest)
 ```
 
-Cobrem: deduplicação (hash estável, URLs com tracking, corrida entre execuções),
+Backend: deduplicação (hash estável, URLs com tracking, corrida entre execuções),
 filtros (modelo de trabalho, senioridade, localização, exclusão), fontes e notificadores
-(com HTTP mockado), e agendamento (validação, criação, pausa e recarga após reinício).
+(com HTTP mockado, retry e rate limit), agendamento (validação, fuso, reconciliação, recarga
+após reinício), execução em segundo plano, autenticação, reenvio de notificações e cota da
+SerpAPI. Frontend: cliente da API (token, 401, acompanhamento da execução) e rótulos.
+
+O GitHub Actions (`.github/workflows/ci.yml`) roda os testes do backend, e o lint, os
+testes e o build do frontend em todo push e pull request.
+
+### Rodando com mais de um processo
+
+O agendador roda dentro do processo da API. Com mais de um processo (`uvicorn --workers N`
+ou várias réplicas), só um deles agenda: o que obtém um *advisory lock* do Postgres. Os
+outros atendem só a API e assumem o agendamento se o líder cair. Edições feitas em qualquer
+processo chegam ao líder em até 1 minuto (ele reconcilia os agendamentos com o banco).
+No SQLite (desenvolvimento) não há eleição: rode um processo só.
 
 ## Estrutura
 
@@ -203,6 +219,8 @@ frontend/
 | `JOOBLE_KEY` | uma fonte | Chave Jooble |
 | `RSS_FEEDS` | uma fonte | URLs de feeds RSS separadas por vírgula |
 | `LOG_LEVEL` | — | Padrão `INFO` |
+| `TIMEZONE` | — | Padrão `America/Sao_Paulo`; fuso das expressões cron |
+| `CORS_ORIGINS` | — | Origens extras do CORS (vírgula), se o frontend for servido de outro domínio |
 | `SOURCE_RATE_LIMIT_PER_MINUTE` | — | Padrão `20` requisições/min por fonte |
 | `SERPAPI_MAX_PAGES` | — | Padrão `3` páginas por consulta no Google Jobs (1 crédito SerpAPI cada) |
 | `QUERY_EXPANSION_LIMIT` | — | Padrão `3` buscas extras por expansão de cargo (`0` desliga) |

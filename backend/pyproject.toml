@@ -1,6 +1,6 @@
 [project]
 name = "vagalume-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "Vagalume — buscador de vagas de tecnologia com agendamento e notificações"
 requires-python = ">=3.12"
 dependencies = [
@@ -16,6 +16,8 @@ dependencies = [
     "tenacity>=8.3",
     "feedparser>=6.0",
     "python-dateutil>=2.9",
+    # Base de fusos para zoneinfo (imagens slim não trazem /usr/share/zoneinfo)
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
@@ -38,4 +40,5 @@ app = ["data/*.csv"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

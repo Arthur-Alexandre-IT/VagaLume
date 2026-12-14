@@ -49,14 +49,6 @@ class SearchOut(SearchBase):
     last_run_at: datetime | None
 
 
-class RunResultOut(BaseModel):
-    run_id: int
-    status: str
-    total_found: int
-    new_jobs: int
-    errors: list[str]
-
-
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -66,6 +58,7 @@ class RunOut(BaseModel):
     total_found: int
     new_jobs: int
     errors: list[str]
+    serpapi_credits: int = 0
     started_at: datetime
     finished_at: datetime | None
 

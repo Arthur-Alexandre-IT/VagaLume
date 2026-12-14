@@ -32,21 +32,17 @@ export interface Search extends SearchPayload {
   last_run_at: string | null
 }
 
-export interface RunResult {
-  run_id: number
-  status: 'success' | 'partial' | 'error'
-  total_found: number
-  new_jobs: number
-  errors: string[]
-}
+export type RunStatus = 'running' | 'success' | 'partial' | 'error'
 
 export interface Run {
   id: number
   trigger: 'manual' | 'scheduled'
-  status: string
+  status: RunStatus
   total_found: number
   new_jobs: number
   errors: string[]
+  /** créditos da SerpAPI gastos nesta execução */
+  serpapi_credits: number
   started_at: string
   finished_at: string | null
 }

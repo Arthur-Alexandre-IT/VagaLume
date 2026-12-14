@@ -1,7 +1,18 @@
 from datetime import datetime, timezone
 from enum import StrEnum
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -68,6 +79,18 @@ class SavedSearch(Base):
     runs: Mapped[list["SearchRun"]] = relationship(back_populates="search", cascade="all, delete-orphan")
 
 
+# Vaga ↔ buscas que a encontraram. A dedup é por usuário (a vaga é salva e
+# notificada uma vez só), mas várias buscas podem achá-la — sem esta tabela o
+# filtro "por busca" do histórico só mostrava a vaga na primeira busca.
+job_searches = Table(
+    "job_searches",
+    Base.metadata,
+    Column("job_id", ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True),
+    Column("search_id", ForeignKey("saved_searches.id", ondelete="CASCADE"), primary_key=True, index=True),
+    Column("found_at", DateTime(timezone=True), default=utcnow),
+)
+
+
 class Job(Base):
     """Toda vaga já vista/enviada. O dedup_hash UNIQUE é a garantia final de que
     a mesma vaga nunca é salva (nem notificada) duas vezes."""
@@ -98,6 +121,9 @@ class Job(Base):
     company: Mapped[str] = mapped_column(String(200))
     url: Mapped[str] = mapped_column(Text)
     description_summary: Mapped[str] = mapped_column(Text, default="")
+    # Descrição completa (sem HTML), usada para recalcular o match de perfil
+    # quando o usuário muda as hard skills. NULL em vagas anteriores à 0006.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(String(50))
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
 

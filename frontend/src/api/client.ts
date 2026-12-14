@@ -4,7 +4,6 @@ import type {
   Job,
   JobsPage,
   Run,
-  RunResult,
   Search,
   SearchPayload,
   SerpApiUsage,
@@ -13,7 +12,7 @@ import type {
   TestNotificationResult,
 } from './types'
 
-const http = axios.create({ baseURL: '/api' })
+export const http = axios.create({ baseURL: '/api' })
 
 // ---------- Token de acesso (API_TOKEN do backend) ----------
 // Guardado no navegador; enviado como "Authorization: Bearer" em toda chamada.
@@ -66,7 +65,10 @@ export const api = {
     http.put<Search>(`/searches/${id}`, payload).then((r) => r.data),
   deleteSearch: (id: number) => http.delete(`/searches/${id}`),
   toggleSearch: (id: number) => http.post<Search>(`/searches/${id}/toggle`).then((r) => r.data),
-  runSearch: (id: number) => http.post<RunResult>(`/searches/${id}/run`).then((r) => r.data),
+  /** Dispara em segundo plano; a execução volta com status "running". */
+  runSearch: (id: number) => http.post<Run>(`/searches/${id}/run`).then((r) => r.data),
+  getRun: (searchId: number, runId: number) =>
+    http.get<Run>(`/searches/${searchId}/runs/${runId}`).then((r) => r.data),
   listRuns: (id: number) => http.get<Run[]>(`/searches/${id}/runs`).then((r) => r.data),
 
   listJobs: (query: JobsQuery) => http.get<JobsPage>('/jobs', { params: query }).then((r) => r.data),
@@ -79,13 +81,35 @@ export const api = {
   testNotifications: () => http.post<TestNotificationResult>('/settings/test').then((r) => r.data),
 }
 
-export type { Job, JobsPage, Run, RunResult, Search, SearchPayload, SerpApiUsage, Settings, SettingsPayload }
+export type { Job, JobsPage, Run, Search, SearchPayload, SerpApiUsage, Settings, SettingsPayload }
 
 export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const detail = error.response?.data?.detail
     if (typeof detail === 'string') return detail
     if (Array.isArray(detail)) return detail.map((d) => d.msg ?? String(d)).join('; ')
+  } else if (error instanceof Error && error.message) {
+    return error.message
   }
   return 'Erro inesperado ao falar com o servidor'
+}
+
+const POLL_INTERVAL_MS = 2000
+const POLL_TIMEOUT_MS = 10 * 60 * 1000
+
+/** Dispara a busca e acompanha a execução até terminar. */
+export async function runSearchAndWait(
+  searchId: number,
+  { intervalMs = POLL_INTERVAL_MS, timeoutMs = POLL_TIMEOUT_MS } = {},
+): Promise<Run> {
+  let run = await api.runSearch(searchId)
+  const deadline = Date.now() + timeoutMs
+  while (run.status === 'running') {
+    if (Date.now() > deadline) {
+      throw new Error('A busca está demorando; confira o resultado no histórico de execuções.')
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    run = await api.getRun(searchId, run.id)
+  }
+  return run
 }

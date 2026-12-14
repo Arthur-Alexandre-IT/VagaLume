@@ -4,10 +4,10 @@ import html
 import logging
 
 import httpx
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt
 
 from app.db.models import Job
-from app.notifiers.base import Notifier
+from app.notifiers.base import Notifier, is_retryable, wait_for_retry
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +48,8 @@ class TelegramNotifier(Notifier):
 
     @retry(
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type(httpx.HTTPError),
+        wait=wait_for_retry,
+        retry=retry_if_exception(is_retryable),
         reraise=True,
     )
     async def _post(self, text: str) -> None:
@@ -64,7 +64,6 @@ class TelegramNotifier(Notifier):
                 },
             )
             response.raise_for_status()
-
 
     def _format_job(self, job: Job) -> str:
         star = "⭐ " if job.profile_match else ""

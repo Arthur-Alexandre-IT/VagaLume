@@ -104,3 +104,58 @@ class TestSchedulerService:
             count = await service.load_jobs(session)
         assert count == 1
         assert service.scheduler.get_job("search-2") is not None
+
+
+class TestTimezoneAndReconcile:
+    def test_cron_uses_configured_timezone(self):
+        service = SchedulerService(noop_run)
+        service.sync_search(make_search(1, schedule_type="cron", schedule_value="0 9 * * *"))
+        trigger = service.scheduler.get_job("search-1").trigger
+        assert str(trigger.timezone) == "America/Sao_Paulo"
+
+    async def test_reconcile_picks_up_changes_from_other_process(self, session_factory):
+        await seed(session_factory, [make_search(1), make_search(2)])
+        service = SchedulerService(noop_run)
+        async with session_factory() as session:
+            await service.load_jobs(session)
+        job_1 = service.scheduler.get_job("search-1")
+
+        # Outro processo pausou a 2, mudou o intervalo da 1... e criou a 3
+        async with session_factory() as session:
+            s1 = await session.get(SavedSearch, 1)
+            s2 = await session.get(SavedSearch, 2)
+            s1.schedule_value = "120"
+            s2.is_active = False
+            session.add(make_search(3))
+            await session.commit()
+
+        async with session_factory() as session:
+            stats = await service.reconcile(session)
+        assert stats == {"added": 1, "updated": 1, "removed": 1}
+        assert service.scheduler.get_job("search-2") is None
+        assert service.scheduler.get_job("search-3") is not None
+        assert service.scheduler.get_job("search-1") is not job_1
+
+    async def test_reconcile_keeps_unchanged_jobs(self, session_factory):
+        await seed(session_factory, [make_search(1)])
+        service = SchedulerService(noop_run)
+        async with session_factory() as session:
+            await service.load_jobs(session)
+        job = service.scheduler.get_job("search-1")
+        async with session_factory() as session:
+            stats = await service.reconcile(session)
+        assert stats == {"added": 0, "updated": 0, "removed": 0}
+        assert service.scheduler.get_job("search-1") is job  # contagem do intervalo preservada
+
+
+async def test_leader_lock_is_always_held_outside_postgres(session_factory):
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.services.leader import SchedulerLeaderLock
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    lock = SchedulerLeaderLock(engine)
+    assert await lock.try_acquire() is True
+    assert lock.held
+    await lock.release()
+    await engine.dispose()

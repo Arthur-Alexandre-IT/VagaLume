@@ -1,5 +1,8 @@
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,9 +12,13 @@ from app.core.auth import auth_enabled, require_token
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.db import repositories
-from app.db.session import get_session_factory
+from app.db.models import utcnow
+from app.db.session import get_engine, get_session_factory
 from app.services import search_service
+from app.services.leader import SchedulerLeaderLock
 from app.services.scheduler_service import SchedulerService
+
+LEADER_RETRY_SECONDS = 60
 
 logger = logging.getLogger(__name__)
 
@@ -36,23 +43,60 @@ async def lifespan(app: FastAPI):
     async with factory() as session:
         await repositories.ensure_default_user(session)
 
+        # Execuções que ficaram "running" (reinício no meio de uma busca).
+        # Só as antigas: com vários processos, outra pode estar rodando agora.
+        await repositories.fail_stale_runs(session, before=utcnow() - search_service.RUN_STALE_AFTER)
+
     scheduler = SchedulerService(_scheduled_run)
     app.state.scheduler = scheduler
-    async with factory() as session:
-        await scheduler.load_jobs(session)  # agendamentos sobrevivem a reinícios
-    scheduler.start()
+    lock = SchedulerLeaderLock(get_engine())
+
+    async def become_leader() -> None:
+        async with factory() as session:
+            await scheduler.load_jobs(session)  # agendamentos sobrevivem a reinícios
+        scheduler.start(session_factory=factory)
+        logger.info("Este processo é o líder do agendador")
+
+    async def wait_for_leadership() -> None:
+        while True:
+            await asyncio.sleep(LEADER_RETRY_SECONDS)
+            try:
+                if await lock.try_acquire():
+                    await become_leader()
+                    return
+            except Exception:  # noqa: BLE001 — tenta de novo no próximo ciclo
+                logger.exception("Falha ao tentar assumir o agendador")
+
+    follower_task = None
+    if await lock.try_acquire():
+        await become_leader()
+    else:
+        logger.info("Outro processo já roda o agendador; este atende só a API")
+        follower_task = asyncio.create_task(wait_for_leadership())
     logger.info("Vagalume backend no ar 🪲")
 
     yield
 
+    if follower_task is not None:
+        follower_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await follower_task
     scheduler.shutdown()
+    await lock.release()
 
 
-app = FastAPI(title="Vagalume API", version="0.1.0", lifespan=lifespan)
+def _app_version() -> str:
+    try:
+        return version("vagalume-backend")
+    except PackageNotFoundError:
+        return "0.0.0-dev"
+
+
+app = FastAPI(title="Vagalume API", version=_app_version(), lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=get_settings().cors_origin_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
