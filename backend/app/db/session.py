@@ -31,3 +31,9 @@ async def get_db() -> AsyncIterator[AsyncSession]:
     """Dependency do FastAPI."""
     async with get_session_factory()() as session:
         yield session
+
+
+def get_factory() -> async_sessionmaker[AsyncSession]:
+    """Dependency do FastAPI para rotas que abrem sessões próprias (ex.:
+    execução em segundo plano). Sobrescrevível nos testes."""
+    return get_session_factory()

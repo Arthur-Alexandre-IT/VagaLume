@@ -1,9 +1,12 @@
+import { lazy, Suspense } from 'react'
 import { NavLink as RouterNavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import {
   ActionIcon,
   AppShell,
   Burger,
+  Center,
   Group,
+  Loader,
   NavLink,
   Text,
   Tooltip,
@@ -19,10 +22,11 @@ import {
   IconSun,
 } from '@tabler/icons-react'
 
-import SearchesPage from './pages/SearchesPage'
-import SearchFormPage from './pages/SearchFormPage'
-import HistoryPage from './pages/HistoryPage'
-import SettingsPage from './pages/SettingsPage'
+// Cada tela vira um chunk próprio, carregado sob demanda (bundle inicial menor)
+const SearchesPage = lazy(() => import('./pages/SearchesPage'))
+const SearchFormPage = lazy(() => import('./pages/SearchFormPage'))
+const HistoryPage = lazy(() => import('./pages/HistoryPage'))
+const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 
 // Estrutura de rotas extensível: para uma tela nova, adicione um item aqui
 // e uma <Route> abaixo — o layout e a navegação se ajustam sozinhos.
@@ -77,7 +81,14 @@ export default function App() {
       </AppShell.Navbar>
 
       <AppShell.Main>
-        <Routes>
+        <Suspense
+          fallback={
+            <Center py="xl">
+              <Loader />
+            </Center>
+          }
+        >
+          <Routes>
           <Route path="/" element={<Navigate to="/buscas" replace />} />
           <Route path="/buscas" element={<SearchesPage />} />
           <Route path="/buscas/nova" element={<SearchFormPage />} />
@@ -85,7 +96,8 @@ export default function App() {
           <Route path="/historico" element={<HistoryPage />} />
           <Route path="/configuracoes" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/buscas" replace />} />
-        </Routes>
+          </Routes>
+        </Suspense>
       </AppShell.Main>
     </AppShell>
   )

@@ -26,6 +26,26 @@ class SearchParams:
     # pelas fontes além da query principal.
     expanded_queries: list[str] = field(default_factory=list)
 
+    # Controle de consumo da SerpAPI (1 requisição = 1 crédito), por execução:
+    # - serpapi_max_pages: sobrescreve SERPAPI_MAX_PAGES (execuções agendadas
+    #   usam menos páginas para não esgotar a cota);
+    # - serpapi_budget: créditos ainda disponíveis no mês (None = sem limite);
+    # - serpapi_used: quantos créditos esta execução já gastou.
+    serpapi_max_pages: int | None = None
+    serpapi_budget: int | None = None
+    serpapi_used: int = 0
+    serpapi_budget_hit: bool = False
+
+    def take_serpapi_credit(self) -> bool:
+        """Reserva 1 crédito da SerpAPI antes de uma requisição. Retorna False
+        (e marca serpapi_budget_hit) quando o orçamento do mês acabou — a
+        fonte deve parar de requisitar e devolver o que já coletou."""
+        if self.serpapi_budget is not None and self.serpapi_used >= self.serpapi_budget:
+            self.serpapi_budget_hit = True
+            return False
+        self.serpapi_used += 1
+        return True
+
     @property
     def all_queries(self) -> list[str]:
         """Query principal + expansões, sem duplicatas."""

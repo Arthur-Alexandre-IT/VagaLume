@@ -84,3 +84,51 @@ async def test_discord_batches_ten_embeds_per_message():
     import json
 
     assert len(json.loads(first_payload)["embeds"]) == 10
+
+
+@respx.mock
+async def test_telegram_does_not_retry_client_errors():
+    """4xx (token errado, HTML inválido) falharia igual de novo: sem retry."""
+    route = respx.post(url__regex=r"https://api\.telegram\.org/.*").mock(return_value=httpx.Response(400))
+    ok = await TelegramNotifier("token", "chat").send_jobs("Busca", [make_job(1)])
+    assert ok is False
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_telegram_retries_after_rate_limit():
+    route = respx.post(url__regex=r"https://api\.telegram\.org/.*")
+    route.side_effect = [
+        httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 0}}),
+        httpx.Response(200, json={"ok": True}),
+    ]
+    ok = await TelegramNotifier("token", "chat").send_jobs("Busca", [make_job(1)])
+    assert ok is True
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_discord_retries_after_rate_limit():
+    route = respx.post("https://discord.test/webhook")
+    route.side_effect = [httpx.Response(429, json={"retry_after": 0}), httpx.Response(204)]
+    ok = await DiscordNotifier("https://discord.test/webhook").send_text("oi")
+    assert ok is True
+    assert route.call_count == 2
+
+
+def _status_error(code: int, **kwargs) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://x.test")
+    return httpx.HTTPStatusError("erro", request=request, response=httpx.Response(code, request=request, **kwargs))
+
+
+def test_retry_after_parsing():
+    from app.notifiers.base import MAX_RETRY_AFTER_SECONDS, is_retryable, retry_after_seconds
+
+    assert retry_after_seconds(_status_error(429, json={"parameters": {"retry_after": 7}})) == 7
+    assert retry_after_seconds(_status_error(429, json={"retry_after": 1.5})) == 1.5
+    assert retry_after_seconds(_status_error(429, headers={"Retry-After": "3"})) == 3
+    assert retry_after_seconds(_status_error(429, json={"retry_after": 9999})) == MAX_RETRY_AFTER_SECONDS
+    assert retry_after_seconds(_status_error(500)) is None
+    assert is_retryable(_status_error(503)) and is_retryable(_status_error(429))
+    assert not is_retryable(_status_error(400)) and not is_retryable(_status_error(404))
+    assert is_retryable(httpx.ConnectError("sem rede"))

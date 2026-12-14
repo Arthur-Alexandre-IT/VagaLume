@@ -53,3 +53,19 @@ def evaluate(title: str, description: str, skills: list[str]) -> tuple[list[str]
     except Exception:  # noqa: BLE001 — match de perfil nunca derruba a busca
         logger.exception("Falha no match de perfil; vaga segue sem marcação")
         return [], False
+
+
+def recompute_jobs(jobs: list, skills: list[str]) -> int:
+    """Reavalia o match de perfil de vagas já salvas (após o usuário mudar as
+    hard skills). Usa a descrição completa quando existe; vagas antigas, sem
+    ela, usam o resumo. Retorna quantas vagas mudaram de marcação."""
+    skills = [s for s in skills if str(s).strip()]
+    changed = 0
+    for job in jobs:
+        text = job.description or job.description_summary or ""
+        found, is_match = evaluate(job.title, text, skills)
+        if is_match != job.profile_match or found != (job.matched_skills or []):
+            job.profile_match = is_match
+            job.matched_skills = found
+            changed += 1
+    return changed

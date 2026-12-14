@@ -49,14 +49,6 @@ class SearchOut(SearchBase):
     last_run_at: datetime | None
 
 
-class RunResultOut(BaseModel):
-    run_id: int
-    status: str
-    total_found: int
-    new_jobs: int
-    errors: list[str]
-
-
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -66,6 +58,7 @@ class RunOut(BaseModel):
     total_found: int
     new_jobs: int
     errors: list[str]
+    serpapi_credits: int = 0
     started_at: datetime
     finished_at: datetime | None
 
@@ -99,6 +92,9 @@ class JobsPage(BaseModel):
 
 
 class SettingsIn(BaseModel):
+    """Segredos (token do bot e webhook) nunca voltam da API em texto puro.
+    Por isso, na escrita: None/omitido = manter o valor salvo; "" = remover."""
+
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     telegram_enabled: bool = False
@@ -113,8 +109,47 @@ class SettingsIn(BaseModel):
         return v or []
 
 
-class SettingsOut(SettingsIn):
-    model_config = ConfigDict(from_attributes=True)
+SECRET_SETTINGS_FIELDS = ("telegram_bot_token", "discord_webhook_url")
+
+
+def mask_secret(value: str | None) -> str | None:
+    """'123456:ABCDEFxyz9' → '••••xyz9'. Só os 4 últimos caracteres, para o
+    usuário reconhecer qual valor está salvo sem expor o segredo."""
+    if not value:
+        return None
+    return "••••" + value[-4:] if len(value) > 8 else "••••"
+
+
+class SettingsOut(BaseModel):
+    telegram_bot_token: str | None = None  # mascarado
+    telegram_bot_token_set: bool = False
+    telegram_chat_id: str | None = None
+    telegram_enabled: bool = False
+    discord_webhook_url: str | None = None  # mascarado
+    discord_webhook_url_set: bool = False
+    discord_enabled: bool = False
+    hard_skills: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_row(cls, row) -> "SettingsOut":
+        return cls(
+            telegram_bot_token=mask_secret(row.telegram_bot_token),
+            telegram_bot_token_set=bool(row.telegram_bot_token),
+            telegram_chat_id=row.telegram_chat_id,
+            telegram_enabled=row.telegram_enabled,
+            discord_webhook_url=mask_secret(row.discord_webhook_url),
+            discord_webhook_url_set=bool(row.discord_webhook_url),
+            discord_enabled=row.discord_enabled,
+            hard_skills=row.hard_skills or [],
+        )
+
+
+class SerpApiUsageOut(BaseModel):
+    month_start: datetime
+    credits_used: int
+    monthly_budget: int  # 0 = sem limite
+    scheduled_max_pages: int
+    manual_max_pages: int
 
 
 class TestNotificationResult(BaseModel):

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { notifications } from '@mantine/notifications'
-import { api, apiErrorMessage, type JobsQuery } from './client'
-import type { SearchPayload, Settings } from './types'
+import { api, apiErrorMessage, runSearchAndWait, type JobsQuery } from './client'
+import type { SearchPayload, SettingsPayload } from './types'
 
 function notifyError(error: unknown) {
   notifications.show({ color: 'red', title: 'Erro', message: apiErrorMessage(error) })
@@ -63,10 +63,13 @@ export function useToggleSearch() {
 export function useRunSearch() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (id: number) => api.runSearch(id),
+    // A API roda a busca em segundo plano; aqui acompanhamos até terminar
+    mutationFn: (id: number) => runSearchAndWait(id),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['searches'] })
+      queryClient.invalidateQueries({ queryKey: ['runs'] })
       queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      queryClient.invalidateQueries({ queryKey: ['usage'] })
       const message =
         result.new_jobs > 0
           ? `${result.new_jobs} vaga(s) nova(s) de ${result.total_found} encontrada(s)`
@@ -86,6 +89,8 @@ export function useRuns(searchId: number | undefined) {
     queryKey: ['runs', searchId],
     queryFn: () => api.listRuns(searchId!),
     enabled: searchId !== undefined,
+    // Enquanto houver execução em andamento, atualiza sozinho
+    refetchInterval: (query) => (query.state.data?.some((run) => run.status === 'running') ? 3000 : false),
   })
 }
 
@@ -114,13 +119,17 @@ export function useSettings() {
 export function useSaveSettings() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (payload: Settings) => api.updateSettings(payload),
+    mutationFn: (payload: SettingsPayload) => api.updateSettings(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['settings'] })
       notifications.show({ color: 'lime', title: 'Salvo', message: 'Configurações atualizadas' })
     },
     onError: notifyError,
   })
+}
+
+export function useSerpApiUsage() {
+  return useQuery({ queryKey: ['usage'], queryFn: api.getUsage })
 }
 
 export function useTestNotifications() {

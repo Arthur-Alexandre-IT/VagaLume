@@ -6,7 +6,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Job, SavedSearch, SearchRun, User, UserSettings, utcnow
+from app.db.models import Job, SavedSearch, SearchRun, User, UserSettings, job_searches, utcnow
 
 DEFAULT_USER_ID = 1
 
@@ -65,20 +65,65 @@ async def existing_secondary_keys(
     return set(result)
 
 
-async def save_job_if_new(session: AsyncSession, job: Job) -> Job | None:
-    """Insere a vaga; se o hash já existir (corrida entre execuções), descarta.
+async def save_jobs_if_new(session: AsyncSession, jobs: list[Job], search_id: int) -> list[Job]:
+    """Insere as vagas numa transação só (um commit por execução, não por
+    vaga). Cada vaga entra num SAVEPOINT: se o UNIQUE de dedup disparar
+    (corrida com outra execução), só aquela vaga é descartada. Cada vaga salva
+    também é ligada à busca em job_searches."""
+    saved: list[Job] = []
+    for job in jobs:
+        try:
+            async with session.begin_nested():
+                session.add(job)
+                await session.flush()
+        except IntegrityError:
+            continue
+        saved.append(job)
+    if saved:
+        await session.execute(
+            job_searches.insert(),
+            [{"job_id": j.id, "search_id": search_id, "found_at": j.found_at} for j in saved],
+        )
+    await session.commit()
+    return saved
 
-    A constraint UNIQUE (user_id, dedup_hash) é a última linha de defesa —
-    mesmo que duas execuções simultâneas passem pelo check de `existing_hashes`,
-    só uma consegue inserir.
-    """
-    session.add(job)
-    try:
+
+async def link_jobs_to_search(
+    session: AsyncSession, user_id: int, search_id: int, hashes: list[str], secondary_keys: list[str]
+) -> int:
+    """Liga a esta busca vagas JÁ conhecidas (vistas por outra busca ou em
+    execução anterior) que ela encontrou de novo. Retorna quantos vínculos
+    novos foram criados."""
+    if not hashes and not secondary_keys:
+        return 0
+    conditions = []
+    if hashes:
+        conditions.append(Job.dedup_hash.in_(hashes))
+    if secondary_keys:
+        conditions.append(Job.company_title_key.in_(secondary_keys))
+    job_ids = set(await session.scalars(select(Job.id).where(Job.user_id == user_id, or_(*conditions))))
+    if not job_ids:
+        return 0
+    linked = set(
+        await session.scalars(
+            select(job_searches.c.job_id).where(
+                job_searches.c.search_id == search_id, job_searches.c.job_id.in_(job_ids)
+            )
+        )
+    )
+    missing = job_ids - linked
+    if missing:
+        now = utcnow()
+        await session.execute(
+            job_searches.insert(), [{"job_id": i, "search_id": search_id, "found_at": now} for i in missing]
+        )
         await session.commit()
-        return job
-    except IntegrityError:
-        await session.rollback()
-        return None
+    return len(missing)
+
+
+async def list_jobs_for_profile(session: AsyncSession, user_id: int = DEFAULT_USER_ID) -> list[Job]:
+    result = await session.scalars(select(Job).where(Job.user_id == user_id))
+    return list(result)
 
 
 async def list_jobs(
@@ -95,7 +140,9 @@ async def list_jobs(
 ) -> tuple[list[Job], int]:
     query = select(Job).where(Job.user_id == user_id)
     if search_id is not None:
-        query = query.where(Job.search_id == search_id)
+        query = query.where(
+            Job.id.in_(select(job_searches.c.job_id).where(job_searches.c.search_id == search_id))
+        )
     if source:
         query = query.where(Job.source == source)
     if profile_only:
@@ -114,6 +161,29 @@ async def list_jobs(
     total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
     result = await session.scalars(query.order_by(Job.found_at.desc()).limit(limit).offset(offset))
     return list(result), total
+
+
+async def list_pending_notification_jobs(
+    session: AsyncSession,
+    user_id: int,
+    search_id: int,
+    since: datetime,
+    limit: int = 50,
+) -> list[Job]:
+    """Vagas desta busca cujo envio falhou em execuções anteriores
+    (notify_pending), mais recentes primeiro, limitadas por idade e quantidade."""
+    result = await session.scalars(
+        select(Job)
+        .where(
+            Job.user_id == user_id,
+            Job.search_id == search_id,
+            Job.notify_pending.is_(True),
+            Job.found_at >= since,
+        )
+        .order_by(Job.found_at.desc())
+        .limit(limit)
+    )
+    return list(result)
 
 
 async def mark_job_clicked(session: AsyncSession, job_id: int) -> Job | None:
@@ -141,16 +211,62 @@ async def create_run(session: AsyncSession, search_id: int, trigger: str) -> Sea
     return run
 
 
+async def get_run(session: AsyncSession, run_id: int) -> SearchRun | None:
+    return await session.get(SearchRun, run_id)
+
+
+async def latest_running_run(session: AsyncSession, search_id: int, since: datetime) -> SearchRun | None:
+    return await session.scalar(
+        select(SearchRun)
+        .where(SearchRun.search_id == search_id, SearchRun.status == "running", SearchRun.started_at >= since)
+        .order_by(SearchRun.started_at.desc())
+        .limit(1)
+    )
+
+
+async def fail_stale_runs(session: AsyncSession, before: datetime) -> int:
+    """Execuções que ficaram "running" (processo reiniciado no meio) viram erro."""
+    runs = list(
+        await session.scalars(
+            select(SearchRun).where(SearchRun.status == "running", SearchRun.started_at < before)
+        )
+    )
+    for run in runs:
+        run.status = "error"
+        run.errors = [*(run.errors or []), "Execução interrompida (servidor reiniciado ou travado)"]
+        run.finished_at = utcnow()
+    if runs:
+        await session.commit()
+    return len(runs)
+
+
 async def finish_run(
-    session: AsyncSession, run: SearchRun, status: str, total_found: int, new_jobs: int, errors: list[str]
+    session: AsyncSession,
+    run: SearchRun,
+    status: str,
+    total_found: int,
+    new_jobs: int,
+    errors: list[str],
+    serpapi_credits: int = 0,
 ) -> SearchRun:
     run.status = status
+    run.serpapi_credits = serpapi_credits
     run.total_found = total_found
     run.new_jobs = new_jobs
     run.errors = errors
     run.finished_at = utcnow()
     await session.commit()
     return run
+
+
+async def serpapi_credits_since(session: AsyncSession, since: datetime, user_id: int = DEFAULT_USER_ID) -> int:
+    """Créditos da SerpAPI gastos desde `since` (soma das execuções)."""
+    total = await session.scalar(
+        select(func.coalesce(func.sum(SearchRun.serpapi_credits), 0))
+        .join(SavedSearch, SavedSearch.id == SearchRun.search_id)
+        .where(SavedSearch.user_id == user_id, SearchRun.started_at >= since)
+    )
+    return int(total or 0)
 
 
 async def list_runs(session: AsyncSession, search_id: int, limit: int = 20) -> list[SearchRun]:

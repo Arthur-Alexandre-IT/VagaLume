@@ -18,6 +18,7 @@ import {
   Text,
   TextInput,
   Title,
+  Tooltip,
 } from '@mantine/core'
 import { useForm } from '@mantine/form'
 import { IconArrowLeft, IconClock, IconDeviceFloppy, IconInfoCircle } from '@tabler/icons-react'
@@ -96,6 +97,12 @@ function RunHistory({ searchId }: { searchId: number }) {
   const { data: runs } = useRuns(searchId)
   if (!runs?.length) return null
   const statusColor: Record<string, string> = { success: 'lime', partial: 'yellow', error: 'red', running: 'blue' }
+  const statusLabel: Record<string, string> = {
+    success: 'ok',
+    partial: 'parcial',
+    error: 'erro',
+    running: 'rodando',
+  }
   return (
     <Card withBorder radius="md" padding="lg">
       <Title order={4} mb="sm">
@@ -112,6 +119,8 @@ function RunHistory({ searchId }: { searchId: number }) {
               <Table.Th>Status</Table.Th>
               <Table.Th>Encontradas</Table.Th>
               <Table.Th>Novas</Table.Th>
+              <Table.Th>SerpAPI</Table.Th>
+              <Table.Th>Erros</Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -121,11 +130,38 @@ function RunHistory({ searchId }: { searchId: number }) {
                 <Table.Td>{run.trigger === 'manual' ? 'Manual' : 'Agendada'}</Table.Td>
                 <Table.Td>
                   <Badge size="sm" variant="light" color={statusColor[run.status] ?? 'gray'}>
-                    {run.status}
+                    {statusLabel[run.status] ?? run.status}
                   </Badge>
                 </Table.Td>
                 <Table.Td>{run.total_found}</Table.Td>
                 <Table.Td>{run.new_jobs}</Table.Td>
+                <Table.Td>{run.serpapi_credits}</Table.Td>
+                <Table.Td>
+                  {run.errors.length === 0 ? (
+                    <Text size="sm" c="dimmed">
+                      —
+                    </Text>
+                  ) : (
+                    <Tooltip
+                      multiline
+                      w={360}
+                      withArrow
+                      label={
+                        <Stack gap={4}>
+                          {run.errors.map((error, i) => (
+                            <Text key={i} size="xs">
+                              {error}
+                            </Text>
+                          ))}
+                        </Stack>
+                      }
+                    >
+                      <Badge size="sm" variant="light" color="red" style={{ cursor: 'help' }}>
+                        {run.errors.length}
+                      </Badge>
+                    </Tooltip>
+                  )}
+                </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
@@ -332,7 +368,7 @@ export default function SearchFormPage() {
                   label="Expressão cron"
                   description={
                     <>
-                      5 campos: minuto hora dia-do-mês mês dia-da-semana.{' '}
+                      5 campos: minuto hora dia-do-mês mês dia-da-semana, no horário de Brasília.{' '}
                       <Anchor href="https://crontab.guru" target="_blank" size="xs">
                         Testar no crontab.guru
                       </Anchor>

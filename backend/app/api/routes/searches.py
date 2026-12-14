@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.schemas import RunOut, RunResultOut, SearchCreate, SearchOut, SearchUpdate
+from app.api.schemas import RunOut, SearchCreate, SearchOut, SearchUpdate
 from app.db import repositories
 from app.db.models import SavedSearch, utcnow
 from app.db.repositories import DEFAULT_USER_ID
-from app.db.session import get_db, get_session_factory
+from app.db.session import get_db, get_factory
 from app.services import search_service
 from app.services.scheduler_service import SchedulerService, validate_schedule
 
@@ -103,18 +103,25 @@ async def toggle_search(
     return search
 
 
-@router.post("/{search_id}/run", response_model=RunResultOut)
-async def run_now(search_id: int, session: AsyncSession = Depends(get_db)):
-    """Execução manual — usa exatamente o mesmo fluxo do agendador."""
+@router.post("/{search_id}/run", response_model=RunOut, status_code=202)
+async def run_now(search_id: int, session: AsyncSession = Depends(get_db), factory=Depends(get_factory)):
+    """Execução manual — mesmo fluxo do agendador, em SEGUNDO PLANO: responde
+    na hora com o run (status "running"); acompanhe em
+    GET /searches/{id}/runs/{run_id}. Se a busca já está rodando, devolve a
+    execução em andamento."""
     await _get_or_404(session, search_id)
-    result = await search_service.run_search(search_id, "manual", get_session_factory())
-    return RunResultOut(
-        run_id=result.run_id,
-        status=result.status,
-        total_found=result.total_found,
-        new_jobs=result.new_jobs,
-        errors=result.errors,
-    )
+    run_id, _ = await search_service.start_search_run(search_id, "manual", factory)
+    run = await repositories.get_run(session, run_id)
+    return run
+
+
+@router.get("/{search_id}/runs/{run_id}", response_model=RunOut)
+async def get_run(search_id: int, run_id: int, session: AsyncSession = Depends(get_db)):
+    run = await repositories.get_run(session, run_id)
+    if run is None or run.search_id != search_id:
+        raise HTTPException(status_code=404, detail="Execução não encontrada")
+    await session.refresh(run)
+    return run
 
 
 @router.get("/{search_id}/runs", response_model=list[RunOut])

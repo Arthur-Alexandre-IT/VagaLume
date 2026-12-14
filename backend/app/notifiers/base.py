@@ -1,6 +1,54 @@
 from abc import ABC, abstractmethod
 
+import httpx
+from tenacity import RetryCallState, wait_exponential
+
 from app.db.models import Job
+
+MAX_RETRY_AFTER_SECONDS = 60.0
+_backoff = wait_exponential(multiplier=1, min=1, max=10)
+
+
+def is_retryable(exc: BaseException) -> bool:
+    """Vale tentar de novo: falha de rede, 429 (rate limit) e 5xx. Um 4xx
+    (token errado, HTML inválido, webhook apagado) falharia igual de novo."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return code == 429 or code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
+def retry_after_seconds(exc: BaseException | None) -> float | None:
+    """Tempo pedido pelo servidor num 429: header Retry-After ou o campo
+    `retry_after` do JSON (Discord: `retry_after`; Telegram:
+    `parameters.retry_after`)."""
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 429:
+        return None
+    response = exc.response
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    candidates = [
+        (body.get("parameters") or {}).get("retry_after") if isinstance(body, dict) else None,
+        body.get("retry_after") if isinstance(body, dict) else None,
+        response.headers.get("Retry-After"),
+    ]
+    for value in candidates:
+        try:
+            if value is not None:
+                return min(max(float(value), 0.0), MAX_RETRY_AFTER_SECONDS)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def wait_for_retry(retry_state: RetryCallState) -> float:
+    """Espera o que o servidor pediu (429) ou backoff exponencial."""
+    outcome = retry_state.outcome
+    exc = outcome.exception() if outcome is not None else None
+    requested = retry_after_seconds(exc)
+    return requested if requested is not None else _backoff(retry_state)
 
 
 class Notifier(ABC):
